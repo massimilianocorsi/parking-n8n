@@ -1,0 +1,152 @@
+{
+  "name": "Ingresso Parcheggio Intelligente",
+  "nodes": [
+    {
+      "id": "telegram_trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1,
+      "position": [200, 200],
+      "parameters": {
+        "updates": ["message", "edited_message"]
+      }
+    },
+    {
+      "id": "extract_audio",
+      "name": "Extract Audio or Text",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 200],
+      "parameters": {
+        "functionCode": "const msg = items[0].json.message;\n\nif (msg.voice) {\n  return [{ json: { type: 'audio', file_id: msg.voice.file_id } }];\n}\n\nreturn [{ json: { type: 'text', text: msg.text } }];"
+      }
+    },
+    {
+      "id": "download_audio",
+      "name": "Download Audio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [700, 100],
+      "disabled": false,
+      "parameters": {
+        "url": "https://api.telegram.org/botYOURTOKEN/getFile?file_id={{$json.file_id}}",
+        "responseFormat": "json"
+      }
+    },
+    {
+      "id": "get_audio_file",
+      "name": "Get Audio File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [950, 100],
+      "parameters": {
+        "url": "https://api.telegram.org/file/botYOURTOKEN/{{$json.result.file_path}}",
+        "responseFormat": "file"
+      }
+    },
+    {
+      "id": "whisper_transcribe",
+      "name": "Whisper Transcription",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1200, 100],
+      "parameters": {
+        "url": "http://raspberry.local:5000/transcribe",
+        "method": "POST",
+        "sendBinaryData": true,
+        "binaryPropertyName": "data"
+      }
+    },
+    {
+      "id": "merge_text",
+      "name": "Merge Text",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1450, 200],
+      "parameters": {
+        "functionCode": "if (items[0].json.text) return items;\nreturn [{ json: { text: items[0].json.transcription } }];"
+      }
+    },
+    {
+      "id": "python_parser",
+      "name": "Parser Intelligente",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1700, 200],
+      "parameters": {
+        "language": "python",
+        "code": "import re\nfrom rapidfuzz import process\n\ntext = $json.get('text','').lower()\n\n# EVENTO\nkeywords = ['ingresso','entra','entrata','uscita','esce']\nevento, score_evento = process.extractOne(text, keywords)\nif score_evento > 70:\n  evento = 'ingresso' if evento in ['ingresso','entra','entrata'] else 'uscita'\nelse:\n  evento = None\n\n# TARGA\nm = re.search(r\"[a-z]{2}\\d{3}[a-z]{2}\", text)\ntarga = m.group(0).upper() if m else None\n\n# MARCA/MODELLO\nmarche = ['fiat','ford','bmw','audi','mercedes','toyota','renault','peugeot']\nmodelli = ['panda','500','focus','golf','a3','classe a','yaris']\nmarca, score_marca = process.extractOne(text, marche)\nmodello, score_modello = process.extractOne(text, modelli)\nif score_marca < 60: marca = None\nif score_modello < 60: modello = None\n\n# CONVENZIONE\nconvs = ['ospedale','azienda','hotel','vip']\nconv, score_conv = process.extractOne(text, convs)\nconvenzione = conv if score_conv > 70 else None\n\n# FORZA QR\nforzaqr = any(k in text for k in ['forzaqr','qr','stampa'])\n\nproblemi = []\nif not evento: problemi.append('evento')\nif not targa: problemi.append('targa')\nif not marca: problemi.append('marca')\nif not modello: problemi.append('modello')\n\nreturn [{\n  'json': {\n    'evento': evento,\n    'targa': targa,\n    'marca': marca,\n    'modello': modello,\n    'convenzione': convenzione,\n    'forzaqr': forzaqr,\n    'problemi': problemi,\n    'testo_originale': text\n  }\n}]"
+      }
+    },
+    {
+      "id": "check_problems",
+      "name": "Check Problems",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1950, 200],
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.problemi.length}}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ask_confirmation",
+      "name": "Ask Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [2200, 100],
+      "parameters": {
+        "chatId": "={{$json.chat_id}}",
+        "text": "Non sono sicuro di aver capito tutto.\n\nEvento: {{$json.evento}}\nMarca: {{$json.marca}}\nModello: {{$json.modello}}\nTarga: {{$json.targa}}\n\nConfermi? Rispondi SI o NO."
+      }
+    },
+    {
+      "id": "continue_flow",
+      "name": "Continue Flow",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [2200, 300],
+      "parameters": {
+        "functionCode": "return items;"
+      }
+    }
+  ],
+  "connections": {
+    "telegram_trigger": {
+      "main": [
+        [
+          {
+            "node": "Extract Audio or Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "extract_audio": {
+      "main": [
+        [
+          {
+            "node": "download_audio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "merge_text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
